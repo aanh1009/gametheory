@@ -7,23 +7,25 @@ from collections import defaultdict
 from itertools import product
 import copy
 
+EPS = 1e-9
+
 class AutobiddingBudget:
-    def __init__(self, n_players: int, n_queries: int, valuations: list[list], budgets: list[int]):
+    def __init__(self, n_players: int, n_queries: int, valuations: list[list], budgets: list[int], mu_cap: float = 1.0):
         self.n_players = n_players
         self.n_queries = n_queries
         self.valuations = valuations
         self.budgets = budgets
+        self.mu_cap = mu_cap
 
     ## given the multipliers, check who wins, and check if it exceeds budget constraint
     def bid_outcome(self, multipliers: list[float]):
-        ## check budget first 
+        ## check budget first
         winning_bids= []
-        payments = defaultdict(int)
 
         for i in range(self.n_queries):
             highest_bid = 0
             second_highest = 0
-            winner = 0
+            winner = None
             for j in range(self.n_players):
                 bid = self.valuations[j][i]*multipliers[j]
                 if bid > highest_bid:
@@ -37,9 +39,10 @@ class AutobiddingBudget:
 
         values = [[0, 0] for _ in range(self.n_players)]
         for i, _, second_highest, winner in winning_bids:
-            values[winner][0] += self.valuations[winner][i]
-            values[winner][1] += second_highest 
-        
+            if winner is not None:
+                values[winner][0] += self.valuations[winner][i]
+                values[winner][1] += second_highest
+
         return winning_bids, values
 
     def check_equilibrium(self, multipliers: list[float]):
@@ -52,17 +55,18 @@ class AutobiddingBudget:
 
         out, values = self.bid_outcome(multipliers=multipliers)
         for i in range(len(values)):
-            if values[i][1] > self.budgets[i]:
+            if values[i][1] > self.budgets[i] + EPS:
                 return False
 
         for i in range(self.n_players):
             losses = [win for win in out if win[3] != i]
 
-            thresholds = {0.0, 1.0}
+            thresholds = {0.0, self.mu_cap}
             for j in range(len(losses)):
-                threshold = losses[j][1] / self.valuations[i][losses[j][0]]
-                if 0 <= threshold <= 1:
-                    thresholds.add(threshold)
+                if self.valuations[i][losses[j][0]] != 0:
+                    threshold = losses[j][1] / self.valuations[i][losses[j][0]]
+                    if 0 <= threshold <= self.mu_cap:
+                        thresholds.add(threshold)
 
             points = sorted(thresholds)
             candidates = points + [
@@ -70,18 +74,18 @@ class AutobiddingBudget:
                 for left, right in zip(points, points[1:])
             ]
             for new_mu in candidates:
-                new_mus = copy.deepcopy(multipliers)
+                new_mus = list(multipliers)
                 new_mus[i] = new_mu
                 new_wins, new_values = self.bid_outcome(new_mus)
-                if new_values[i][1] <= self.budgets[i] and new_values[i][0] > values[i][0]:
+                if new_values[i][1] <= self.budgets[i] + EPS and new_values[i][0] - new_values[i][1] > values[i][0] - values[i][1] + EPS:
                     return False
 
         return True
 
     ## find multipliers that form equilibria with a step
     ## of 0.01 for all players
-    def find_equilibria(self, on_candidate=None):
-        grid = [step / 100 for step in range(101)]
+    def find_equilibria(self, step = 0.01, on_candidate=None):
+        grid = [k*step for k in range(round(self.mu_cap/step) + 1)]
         for candidate in product(grid, repeat=self.n_players):
             multipliers = list(candidate)
             is_equilibrium = self.check_equilibrium(multipliers)
@@ -90,51 +94,67 @@ class AutobiddingBudget:
             if is_equilibrium:
                 yield multipliers
 
-    ## check across all equilibria to see if there's an 
+    ## check across all equilibria to see if there's an
     ## equilibria that improves any person's value
 
     ## this is the intuition behind the non-AICness of autobidding:
     ## a generous constraint (budget) allows for worse payoffs,
     ## so people are incentivized to cheat (under some conditions)
-    def check_best_worst_outcome(self):
+    def check_best_worst_outcome(self, step):
         best_worst_outcomes = [[0, float('inf')] for _ in range(self.n_players)]
-        equilibria = self.find_equilibria()
+        equilibria = list(self.find_equilibria(step=step))
+        if len(equilibria) == 0:
+            return None
 
         for multipliers in equilibria:
             _, out = self.bid_outcome(multipliers=multipliers)
             for i in range(self.n_players):
-                best_worst_outcomes[i][0] = max(best_worst_outcomes[i][0], out[i][0])
-                best_worst_outcomes[i][1] = min(best_worst_outcomes[i][1], out[i][0])
+                best_worst_outcomes[i][0] = max(best_worst_outcomes[i][0], out[i][0] - out[i][1])
+                best_worst_outcomes[i][1] = min(best_worst_outcomes[i][1], out[i][0] - out[i][1])
 
         return best_worst_outcomes
 
+## for each person, run the game with all budget values under their real value
+## check if it can improve it for them
 
-def check_deviation_incentive(n_players, n_queries, valuations, budgets):
-    game = AutobiddingBudget(n_players=n_players, n_queries=  n_queries, valuations= valuations, budgets=budgets)
-    base_best_worst = [best_worst[1] for best_worst in game.check_best_worst_outcome()]
-    underreport_best_worst = [0 for _ in range(game.n_players)]
+## here, we are focusing mainly on underreports
+def check_deviation_incentive(n_players, n_queries, valuations, budgets, mu_cap, step):
+    game = AutobiddingBudget(n_players=n_players, n_queries=  n_queries, valuations= valuations, budgets=budgets, mu_cap=mu_cap)
+    base_best_worst = game.check_best_worst_outcome(step= step)
+    if base_best_worst is None:
+        return None
+    report = defaultdict(lambda: {"base_best": 0, "base_worst": 0, "underreport_best": [0, None], "underreport_worst": [0, None]})
+
+    for i in range(n_players):
+        report[i]["base_best"] = base_best_worst[i][0]
+        report[i]["base_worst"] = base_best_worst[i][1]
 
     for i in range(game.n_players):
         for j in range(game.budgets[i]):
-            new_budget = copy.deepcopy(game.budgets)
-            new_budget[i] = j 
-            new_game = AutobiddingBudget(n_players=n_players, n_queries= n_queries, valuations= valuations, budgets=new_budget)
-            new_best_worst = new_game.check_best_worst_outcome()
-            underreport_best_worst[i] = max(underreport_best_worst[i], new_best_worst[i][0])
+            new_budget = list(game.budgets)
+            new_budget[i] = j
+            new_game = AutobiddingBudget(n_players=n_players, n_queries= n_queries, valuations= valuations, budgets=new_budget, mu_cap= mu_cap)
+            new_best_worst = new_game.check_best_worst_outcome(step=step)
 
-    
-    return base_best_worst, underreport_best_worst
+            if new_best_worst is not None:
+                if new_best_worst[i][0] > report[i]["underreport_best"][0]:
+                    report[i]["underreport_best"][0] = new_best_worst[i][0]
+                    report[i]["underreport_best"][1] = j
+                if new_best_worst[i][1] > report[i]["underreport_worst"][0]:
+                    report[i]["underreport_worst"][0] = new_best_worst[i][1]
+                    report[i]["underreport_worst"][1] = j
 
-    
+    return report
+
+
 
 ## will have 1 - 2 more classes that implement the new criteria
 
 def test_1():
-    print(check_deviation_incentive(n_players=2, n_queries=4, valuations=[[2.1, 40, 30, 20], [1, 20, 25, 100]], budgets=[20, 49]))
+    print(check_deviation_incentive(n_players=2, n_queries=4, valuations=[[2.1, 40, 30, 20], [1, 20, 25, 100]], budgets=[20, 49], mu_cap=1.0, step=0.01))
 
 def run_tests():
     test_1()
 
 if __name__ == "__main__":
     run_tests()
-
