@@ -6,7 +6,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.animation import PillowWriter
 
-from autobidder import AutobiddingBudget
+from autobidder_budget import AutobiddingBudget
 
 
 def save_gif(game, frames, path, title, fps=5):
