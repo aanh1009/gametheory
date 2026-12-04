@@ -21,5 +21,9 @@ Parameters to be fed in for each simulation, all SPA:
    -  Generate about 100 rows (this might be slower)
 
 3. Intense competition, utility:
-   - same as SPA but with another variable that controls the relationship
-   between the valuations of the 2 bidders (e.g. you control that bidder 2's valuation is at least 0.9 of bidder 1's on any item --> competition is intense on that one).
+   - same as SPA but with another variable, rho (0 to 1), that controls how much the 2 bidders want the same intervals:
+     their log-valuations are correlated with correlation rho across the intervals (random_market(rng, n_pieces, rho)).
+      + rho = 0: independent tastes, little head-to-head competition
+      + rho = 0.9: both mostly value the same intervals --> intense competition
+     It is a statistical relationship across all intervals, not a fixed rule on each one.
+   - e.g. rho in {0, 0.5, 0.9}, or a random rho per row (recorded) to plot the rate against it
