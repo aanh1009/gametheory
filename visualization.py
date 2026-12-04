@@ -1,155 +1,193 @@
-import argparse
-from pathlib import Path
+"""The paper's discrete counterexample (Sec. 2), step by step: under-reporting the budget wins more.
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.animation import PillowWriter
+Run from the repo root:  python visualization.py
+Writes output/figures/paper_counterexample.gif and four key-frame PNGs next to it.
+"""
+import numpy as np
 
+from continuous.explain import COLORS, INK, MUTED, NAMES, WASH, _draw_knobs, _figure, _money, _save, _save_gif, _style
 from discrete.autobidder_budget import AutobiddingBudget
 
+## the paper's instance: 4 queries, advertiser 1's favourites first
+V1 = [2.1, 40, 30, 20]
+V2 = [1, 20, 25, 100]
+TRUE_BUDGETS = (20, 49)
+LIE_BUDGET = 10
 
-def save_gif(game, frames, path, title, fps=5):
-    """Each frame contains a multiplier list and a caption."""
-    colors = ["#2563eb", "#ea580c", "#16a34a", "#9333ea"]
-    labels = [f"Advertiser {i + 1}" for i in range(game.n_players)]
-    positions = list(range(game.n_players))
-    payment_max = max(
-        [1] + game.budgets + [
-            row[1]
-            for multipliers, _ in frames
-            for row in game.bid_outcome(multipliers)[1]
-        ]
-    )
-    fig, axes = plt.subplots(2, 1, figsize=(9, 6.5))
-    fig.subplots_adjust(top=0.77, bottom=0.20, hspace=0.55)
-    fig.suptitle(title, fontsize=17, y=0.97)
-    caption_text = fig.text(0.5, 0.88, "", ha="center", va="center", fontsize=11)
-    allocation_text = fig.text(0.08, 0.09, "", fontsize=11)
-    value_text = fig.text(0.08, 0.045, "", fontsize=11)
-    writer = PillowWriter(fps=fps)
+## the two equilibria the paper reports
+HONEST_MU = (0.70, 0.91)      # true budget 20: advertiser 1 wins q1, q2
+LIE_MU = (1.00, 10 / 46)      # reported budget 10: advertiser 1 wins q1, q2, q3
 
-    try:
-        with writer.saving(fig, str(path), dpi=100):
-            for multipliers, caption in frames:
-                outcomes, totals = game.bid_outcome(multipliers)
-                for ax in axes:
-                    ax.clear()
-                    ax.set_xticks(positions, labels)
-                    ax.set_xlim(-0.7, game.n_players - 0.3)
-                    ax.spines[["top", "right"]].set_visible(False)
-
-                axes[0].bar(positions, multipliers, color=colors[:game.n_players], width=0.55)
-                axes[0].set_ylim(0, 1.15)
-                axes[0].set_ylabel("Multiplier")
-                for i, multiplier in enumerate(multipliers):
-                    axes[0].text(i, multiplier + 0.04, f"{multiplier:.3f}", ha="center")
-
-                payments = [row[1] for row in totals]
-                payment_colors = [
-                    "#dc2626" if payment > budget else colors[i]
-                    for i, (payment, budget) in enumerate(zip(payments, game.budgets))
-                ]
-                axes[1].bar(positions, payments, color=payment_colors, width=0.55)
-                axes[1].set_ylim(0, payment_max * 1.3)
-                axes[1].set_ylabel("Actual payment")
-                for i, (payment, budget) in enumerate(zip(payments, game.budgets)):
-                    axes[1].hlines(budget, i - 0.3, i + 0.3, colors="black", linestyles="--")
-                    axes[1].annotate(f"{payment:.2f}", (i, payment),
-                                     xytext=(0, 4), textcoords="offset points", ha="center")
-                    axes[1].text(i + 0.34, budget, f"Budget {budget:g}", va="center", fontsize=10)
-
-                caption_text.set_text(caption)
-                allocation_text.set_text("Allocation: " + "; ".join(
-                    f"q{item + 1}: A{winner + 1}" for item, _, _, winner in outcomes
-                ))
-                value_text.set_text("Value won: " + "; ".join(
-                    f"A{i + 1} = {row[0]:g}" for i, row in enumerate(totals)
-                ))
-                writer.grab_frame()
-
-            # Hold the final result long enough to read it in a presentation.
-            for _ in range(fps * 2):
-                writer.grab_frame()
-    finally:
-        plt.close(fig)
+RED = "#d03b3b"               # status colour: over budget
+FPS = 12
 
 
-def create_gifs(game, output_dir="output/gifs", sample_every=50):
-    """Animate the existing grid search, then one unilateral deviation."""
-    search_frames = []
-    checked = 0
+## who wins each query, what the winner pays, and each advertiser's (value won, amount paid),
+## computed by the discrete second-price code
+def outcome(mu):
+    game = AutobiddingBudget(2, len(V1), [V1, V2], list(TRUE_BUDGETS))
+    wins, totals = game.bid_outcome(list(mu))
+    winners = [w[3] for w in wins]
+    prices = [w[2] for w in wins]
+    return winners, prices, [t[0] for t in totals], [t[1] for t in totals]
 
-    def record_candidate(multipliers, is_equilibrium):
-        nonlocal checked
-        checked += 1
-        if checked == 1 or checked % sample_every == 0 or is_equilibrium:
-            _, totals = game.bid_outcome(multipliers)
-            if is_equilibrium:
-                status = "Equilibrium found: budgets hold; no profitable uniform deviation within [0, 1]"
-            elif any(row[1] > game.budgets[i] for i, row in enumerate(totals)):
-                status = "Rejected: a budget is exceeded"
-            else:
-                status = "Rejected: a feasible, profitable deviation exists"
-            search_frames.append((multipliers.copy(), f"Candidate {checked:,}\n{status}"))
 
-    equilibrium = next(game.find_equilibria(on_candidate=record_candidate), None)
-    if equilibrium is None:
-        raise ValueError("No equilibrium was found on the 0.01 grid.")
+## the paper's three checks for an equilibrium: allocation, budgets, nobody can afford one more query
+def check_paper_equilibrium(mu, budget1, expected_winners):
+    winners, _, _, paid = outcome(mu)
+    assert winners == expected_winners, winners
+    assert paid[0] <= budget1 + 1e-9 and paid[1] <= TRUE_BUDGETS[1] + 1e-9, paid
+    next1 = winners.index(1)                          # the next query advertiser 1 would take
+    next2 = len(winners) - 1 - winners[::-1].index(0)  # the next query advertiser 2 would take
+    assert paid[0] + mu[1] * V2[next1] > budget1
+    assert paid[1] + mu[0] * V1[next2] > TRUE_BUDGETS[1]
+    return mu[1] * V2[next1]
 
-    _, baseline_totals = game.bid_outcome(equilibrium)
-    # Choose a bidder who could win more value by increasing to the upper bound.
-    bidder = min(range(game.n_players), key=lambda i: equilibrium[i])
-    for i in range(game.n_players):
-        trial = equilibrium.copy()
-        trial[i] = 1.0
-        _, totals = game.bid_outcome(trial)
-        if totals[i][0] > baseline_totals[i][0]:
-            bidder = i
-            break
 
-    deviation_frames = []
-    fixed = "; ".join(
-        f"A{i + 1} stays at {multiplier:.3f}"
-        for i, multiplier in enumerate(equilibrium) if i != bidder
-    )
-    for step in range(31):
-        # Always start from the same verified equilibrium; change only this bidder.
-        trial = equilibrium.copy()
-        trial[bidder] += (1.0 - equilibrium[bidder]) * step / 30
-        _, totals = game.bid_outcome(trial)
-        value, payment = totals[bidder]
-        if step == 0:
-            status = "Start at the verified equilibrium"
-        elif value > baseline_totals[bidder][0]:
-            if payment <= game.budgets[bidder]:
-                raise AssertionError("The selected profile has a profitable deviation.")
-            status = (f"More value, but payment {payment:.2f} > budget {game.budgets[bidder]:g}: "
-                      "deviation is infeasible")
-        else:
-            status = "No increase in value won"
-        deviation_frames.append((trial, f"A{bidder + 1} increases its multiplier; {fixed}\n{status}"))
+# ---------- drawing ----------
 
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    search_path = output_dir / "equilibrium-search.gif"
-    deviation_path = output_dir / "equilibrium-deviation.gif"
-    save_gif(game, search_frames, search_path, "1. Grid search for an equilibrium")
-    save_gif(game, deviation_frames, deviation_path,
-             "2. One advertiser tries to win more value")
-    return equilibrium, checked, search_path, deviation_path
+def draw_queries(ax, mu):
+    """Per query: what it is worth (light), the bid (solid), and who wins (shading)."""
+    winners, prices, _, _ = outcome(mu)
+    ax.clear()
+    x = np.arange(len(V1))
+    ymax = 1.3 * max(V2)
+    for q, w in enumerate(winners):
+        ax.axvspan(q - 0.5, q + 0.5, color=COLORS[w], alpha=WASH, lw=0)
+        ax.text(q, 0.97 * ymax, f"{NAMES[w]} wins\npays {_money(prices[q])}", ha="center", va="top", fontsize=13)
+    for i, (values, dx) in enumerate([(V1, -0.19), (V2, 0.19)]):
+        bids = mu[i] * np.array(values)
+        ax.bar(x + dx, values, 0.34, color=COLORS[i], alpha=0.2, lw=0)
+        ax.bar(x + dx, bids, 0.34, color=COLORS[i], lw=0)
+        for q, b in enumerate(bids):
+            ax.text(q + dx, b + 1.2, _money(b), ha="center", va="bottom", fontsize=11, color=MUTED)
+    ax.set_xlim(-0.5, len(V1) - 0.5)
+    ax.set_ylim(0, ymax)
+    ax.set_xticks(x, [f"q{q + 1}" for q in x])
+    ax.tick_params(axis="x", length=0)
+    ax.set_ylabel("bid / worth ($)")
+
+
+def draw_spend(ax, mu, reported):
+    """Spend against the budget each autobidder is told; red if over. A lie shows the true budget too."""
+    _, _, _, paid = outcome(mu)
+    budgets = (reported, TRUE_BUDGETS[1])
+    ax.clear()
+    for i, y in enumerate([1, 0]):
+        over = paid[i] > budgets[i] + 1e-9
+        ax.barh(y, paid[i], height=0.5, color=RED if over else COLORS[i])
+        ax.plot([budgets[i]] * 2, [y - 0.38, y + 0.38], color=INK, lw=2.5)
+        note = "  ✕ over budget" if over else ""
+        ax.text(1.02, y, f"spent {_money(paid[i])} of {_money(budgets[i])}{note}",
+                transform=ax.get_yaxis_transform(), va="center", fontsize=14, color=RED if over else INK)
+    if reported != TRUE_BUDGETS[0]:
+        ax.plot([TRUE_BUDGETS[0]] * 2, [0.62, 1.38], color=MUTED, lw=1.5, ls="--")
+        ax.text(TRUE_BUDGETS[0], 1.42, "true budget", ha="center", va="bottom", fontsize=11, color=MUTED)
+    ax.text(reported, 1.42 if reported == TRUE_BUDGETS[0] else 1.8, "told budget" if reported != TRUE_BUDGETS[0]
+            else "budget", ha="center", va="bottom", fontsize=11, color=MUTED)
+    ax.set_xlim(0, 55)
+    ax.set_ylim(-0.5, 2.1)
+    ax.set_yticks([1, 0], NAMES)
+    ax.tick_params(axis="y", length=0)
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+
+
+def draw_value(ax, mu, reported, compare=False):
+    """Advertiser 1's value won; greyed out if it can't afford it; at the end, honest vs lying side by side."""
+    _, _, value, paid = outcome(mu)
+    ax.clear()
+    ax.axis("off")
+    if not compare:
+        affordable = paid[0] <= reported + 1e-9
+        ax.text(0, 0.75, f"{NAMES[0]}'s value won" if affordable else "would win (can't afford)",
+                fontsize=15, color=MUTED)
+        ax.text(0, 0.25, _money(value[0]), fontsize=36, weight="semibold",
+                color=COLORS[0] if affordable else "#b3b3b3")
+        return
+    honest, lie = outcome(HONEST_MU)[2][0], outcome(LIE_MU)[2][0]
+    for y, label, v, alpha in [(0.62, "honest ($20)", honest, 0.35), (0.18, f"lie (${LIE_BUDGET})", lie, 1.0)]:
+        ax.barh(y, v / 80, height=0.28, color=COLORS[0], alpha=alpha)
+        ax.text(0, y + 0.19, f"{label}: value {_money(v)}", fontsize=14)
+    ax.text(lie / 80 + 0.02, 0.18, f"+{100 * (lie / honest - 1):.0f}%", va="center", fontsize=18, weight="semibold")
+    ax.set_xlim(0, 1.25)
+    ax.set_ylim(0, 1)
+
+
+def layout():
+    fig, caption = _figure("The paper's counterexample: lying about the budget", "")
+    for i, text in enumerate(["solid: bid", "light: what the query is worth", "shading: who wins"]):
+        fig.text(0.07 + 0.16 * i + 0.05 * (i > 1), 0.785, text, fontsize=13, color=MUTED, va="center")
+    queries = fig.add_axes([0.07, 0.33, 0.58, 0.42])
+    spend = fig.add_axes([0.15, 0.04, 0.33, 0.2])
+    knobs = fig.add_axes([0.72, 0.5, 0.25, 0.27])
+    value = fig.add_axes([0.74, 0.07, 0.23, 0.3])
+    return fig, caption, (queries, spend, knobs, value)
+
+
+def draw(axes, caption, state):
+    queries, spend, knobs, value = axes
+    draw_queries(queries, state["mu"])
+    draw_spend(spend, state["mu"], state["reported"])
+    _draw_knobs(knobs, state["mu"])
+    draw_value(value, state["mu"], state["reported"], state.get("compare", False))
+    caption.set_text(state["caption"])
+
+
+# ---------- story ----------
+
+def story():
+    """Every frame of the GIF, as a list of states. Also returns the key frames by name."""
+    step3_cost = check_paper_equilibrium(HONEST_MU, TRUE_BUDGETS[0], [0, 0, 1, 1])
+    q4_cost = check_paper_equilibrium(LIE_MU, LIE_BUDGET, [0, 0, 0, 1])
+    _, _, _, honest_paid = outcome(HONEST_MU)
+
+    honest = dict(mu=HONEST_MU, reported=TRUE_BUDGETS[0],
+                  caption=f"Honest budget $20: the autobidders settle at μ = (0.70, 0.91). "
+                          f"Advertiser 1 wins q1 and q2.")
+    trying = dict(mu=(0.78, HONEST_MU[1]), reported=TRUE_BUDGETS[0],
+                  caption=f"To also win q3, Advertiser 1 would pay {_money(honest_paid[0] + step3_cost)}, "
+                          f"over its $20 budget. So it stays put: an equilibrium.")
+    told = dict(mu=HONEST_MU, reported=LIE_BUDGET,
+                caption=f"Advertiser 1 tells its autobidder: \"my budget is only ${LIE_BUDGET}\". "
+                        "The old bids now overspend.")
+    lie = dict(mu=LIE_MU, reported=LIE_BUDGET,
+               caption=f"The autobidders settle at μ = (1.00, 0.22): Advertiser 1 now wins q1, q2 and q3, "
+                       f"and can't afford q4 (+{_money(q4_cost)}).")
+    result = dict(lie, compare=True,
+                  caption="Per the paper: reporting half its budget, Advertiser 1 wins more value. "
+                          "The auction is not incentive compatible.")
+
+    frames = []
+    hold = lambda state, seconds: frames.extend([state] * int(seconds * FPS))
+    hold(honest, 3.5)
+    for mu1 in np.linspace(HONEST_MU[0], 0.78, 12):
+        frames.append(dict(trying, mu=(mu1, HONEST_MU[1]), caption=honest["caption"] if mu1 < 0.758 else trying["caption"]))
+    hold(trying, 3)
+    for mu1 in np.linspace(0.78, HONEST_MU[0], 6):
+        frames.append(dict(honest, mu=(mu1, HONEST_MU[1])))
+    hold(honest, 1)
+    for b in np.linspace(TRUE_BUDGETS[0], LIE_BUDGET, 10):
+        frames.append(dict(told, reported=b))
+    hold(told, 2.5)
+    for t in np.linspace(0, 1, 18):
+        mu = tuple((1 - t) * a + t * b for a, b in zip(HONEST_MU, LIE_MU))
+        frames.append(dict(lie, mu=mu, caption="Both autobidders re-adjust their knobs to the new budget…"))
+    hold(lie, 4)
+    hold(result, 5)
+    return frames, dict(paper_1_honest=honest, paper_2_why_it_stops=trying, paper_3_lie=lie, paper_4_result=result)
+
+
+def main():
+    _style()
+    frames, key_frames = story()
+    for name, state in key_frames.items():
+        fig, caption, axes = layout()
+        draw(axes, caption, state)
+        _save(fig, f"{name}.png")
+    fig, caption, axes = layout()
+    _save_gif(fig, "paper_counterexample.gif", lambda state: draw(axes, caption, state), frames, fps=FPS)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Create two auction GIFs using the paper's valuations.")
-    parser.add_argument("--budgets", type=float, nargs=2, default=[20, 49])
-    args = parser.parse_args()
-    game = AutobiddingBudget(
-        n_players=2, n_queries=4,
-        valuations=[[2.1, 40, 30, 20], [1, 20, 25, 100]],
-        budgets=args.budgets,
-    )
-    equilibrium, checked, search_path, deviation_path = create_gifs(game)
-    print(f"Equilibrium: {equilibrium}; candidates checked: {checked:,}")
-    print(f"Search GIF: {search_path}")
-    print(f"Deviation GIF: {deviation_path}")
+    main()
