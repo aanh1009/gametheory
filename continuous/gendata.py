@@ -5,7 +5,7 @@ import json
 import os
 
 def gen_data_budget(filename="data/budget_constraints.csv", num_instance=100, num_intervals=100,
-                    lower_valuation=0.001, upper_valuation=1.0, seed=42, overwrite=False):
+                    lower_valuation=1, upper_valuation=100, seed=42, overwrite=False):
     
     # Skip if the file already exists
     if os.path.exists(filename) and not overwrite:
@@ -19,19 +19,22 @@ def gen_data_budget(filename="data/budget_constraints.csv", num_instance=100, nu
 
     with open(filename, "w", newline="") as f:
         wr = csv.writer(f)
-        wr.writerow(["widths", "v1", "v2", "B1", "B2"])
+        wr.writerow(["widths", "v1_mass", "v2_mass", "B1", "B2"])
 
         for _ in range(num_instance):
             # Random interval widths (positive, sum to 1)
             widths = rng.dirichlet(np.ones(num_intervals))
 
             # Uniform valuations
-            v1 = rng.uniform(lower_valuation, upper_valuation, num_intervals)
-            v2 = rng.uniform(lower_valuation, upper_valuation, num_intervals)
+            d1 = rng.uniform(lower_valuation, upper_valuation, num_intervals)
+            d2 = rng.uniform(lower_valuation, upper_valuation, num_intervals)
+
+            v1 = d1 * widths 
+            v2 = d2 * widths 
 
             # Budgets: fraction of the RIVAL's total value
-            B1 = rng.uniform(0.01, 1) * np.sum(v2 * widths)
-            B2 = rng.uniform(0.01, 1) * np.sum(v1 * widths)
+            B1 = rng.uniform(0.01, 1) * np.sum(v2)
+            B2 = rng.uniform(0.01, 1) * np.sum(v1)
 
             wr.writerow([json.dumps(widths.tolist()),
                          json.dumps(v1.tolist()),
@@ -43,4 +46,4 @@ def gen_data_budget(filename="data/budget_constraints.csv", num_instance=100, nu
 
 
 if __name__ == "__main__":
-    gen_data_budget()
+    gen_data_budget(overwrite=True)
